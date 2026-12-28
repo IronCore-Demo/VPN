@@ -1,0 +1,8 @@
+# Ensure LF line endings for scripts sent to Linux instances
+*.sh text eol=lf
+*.tftpl text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+
+# Windows PowerShell scripts
+*.ps1 text eol=crlf

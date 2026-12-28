@@ -1,0 +1,102 @@
+#!/bin/bash
+set -euo pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+LOG_FILE="/var/log/vpn-bootstrap.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+echo "[$(date -u +%FT%TZ)] Starting WireGuard VPN bootstrap..."
+
+# 1. Install WireGuard and iptables
+apt-get update -y
+apt-get install -y --no-install-recommends wireguard iptables iproute2
+
+# 2. Enable IPv4 and IPv6 packet forwarding
+cat > /etc/sysctl.d/99-wireguard.conf <<'EOF'
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+EOF
+sysctl --system
+
+# 3. Helper script for WireGuard NAT and forwarding rules
+cat > /usr/local/bin/wg-fw.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+
+ACTION="$${1:-up}"
+IFACE4="$(ip -4 route show default | awk '{print $5; exit}')"
+IFACE6="$(ip -6 route show default 2>/dev/null | awk '{print $5; exit}' || true)"
+
+if [ -z "$IFACE4" ]; then
+  echo "ERROR: Could not detect default IPv4 network interface." >&2
+  exit 1
+fi
+
+apply_v4() {
+  if [ "$ACTION" = "up" ]; then
+    iptables -C FORWARD -i wg0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i wg0 -j ACCEPT
+    iptables -C FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    iptables -t nat -C POSTROUTING -s 10.66.66.0/24 -o "$IFACE4" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.66.66.0/24 -o "$IFACE4" -j MASQUERADE
+    iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+  else
+    iptables -D FORWARD -i wg0 -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -s 10.66.66.0/24 -o "$IFACE4" -j MASQUERADE 2>/dev/null || true
+    iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+  fi
+}
+
+apply_v6() {
+  if [ -z "$IFACE6" ] || ! command -v ip6tables >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if [ "$ACTION" = "up" ]; then
+    ip6tables -C FORWARD -i wg0 -j ACCEPT 2>/dev/null || ip6tables -A FORWARD -i wg0 -j ACCEPT
+    ip6tables -C FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ip6tables -A FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    ip6tables -t nat -C POSTROUTING -s fd42:42:42::/64 -o "$IFACE6" -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -s fd42:42:42::/64 -o "$IFACE6" -j MASQUERADE
+    ip6tables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || ip6tables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+  else
+    ip6tables -D FORWARD -i wg0 -j ACCEPT 2>/dev/null || true
+    ip6tables -D FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    ip6tables -t nat -D POSTROUTING -s fd42:42:42::/64 -o "$IFACE6" -j MASQUERADE 2>/dev/null || true
+    ip6tables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+  fi
+}
+
+apply_v4
+apply_v6
+EOF
+chmod 0755 /usr/local/bin/wg-fw.sh
+
+# 4. Write WireGuard server config
+umask 077
+mkdir -p /etc/wireguard
+cat > /etc/wireguard/wg0.conf <<'EOF'
+[Interface]
+Address = 10.66.66.1/24, fd42:42:42::1/64
+ListenPort = ${vpn_port}
+PrivateKey = ${server_private_key}
+PostUp = /usr/local/bin/wg-fw.sh up
+PostDown = /usr/local/bin/wg-fw.sh down
+
+[Peer]
+PublicKey = ${client_public_key}
+AllowedIPs = 10.66.66.2/32, fd42:42:42::2/128
+EOF
+chmod 0600 /etc/wireguard/wg0.conf
+
+# 5. Allow WireGuard UDP & forwarding if ufw is active on the image
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
+  DEFAULT_IFACE4="$(ip -4 route show default | awk '{print $5; exit}')"
+  ufw allow ${vpn_port}/udp
+  if [ -n "$DEFAULT_IFACE4" ]; then
+    ufw route allow in on wg0 out on "$DEFAULT_IFACE4"
+  fi
+fi
+
+# 6. Enable and start WireGuard
+systemctl enable --now wg-quick@wg0
+
+touch /var/lib/vpn-ready
+echo "[$(date -u +%FT%TZ)] WireGuard VPN bootstrap completed successfully."
