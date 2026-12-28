@@ -1,6 +1,8 @@
 # On-Demand Vultr WireGuard VPN (Windows)
 
 > **macOS users:** Please read the macOS version of this guide in [`README.mac.md`](README.mac.md).
+>
+> **Repository:** https://github.com/IronCore-Demo/VPN.git
 
 Spin up a private, single-user WireGuard VPN server on **Vultr** in any available region when you need it, verify your new IP/location, disconnect cleanly, and **destroy everything** when you're done so you stop paying immediately.
 
@@ -190,6 +192,12 @@ Useful flags:
 
 ### Step 2: Connect & Verify Location *(Run as Administrator)*
 
+> **Important:** You **must** run `connect.ps1` from a PowerShell window opened with **"Run as administrator"** (WireGuard requires administrator privileges to install and start the Windows tunnel service).
+>
+> 1. Press the **Windows** key and type `PowerShell`.
+> 2. Right-click **Windows PowerShell** and select **Run as administrator**.
+> 3. Navigate to the repo folder (`cd C:\path\to\VPN`), then run:
+
 ```powershell
 .\scripts\windows\connect.ps1
 ```
@@ -216,6 +224,8 @@ Optional flag:
 ---
 
 ### Step 3: Disconnect *(Run as Administrator)*
+
+> **Important:** Run `disconnect.ps1` from a PowerShell window opened with **"Run as administrator"** (the same elevated window you used for `connect.ps1`).
 
 ```powershell
 .\scripts\windows\disconnect.ps1
