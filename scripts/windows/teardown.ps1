@@ -118,7 +118,7 @@ if (Test-Path $script:VpnDir) {
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
-Write-Host " TEARDOWN COMPLETE — BILLING STOPPED" -ForegroundColor Green
+Write-Host " TEARDOWN COMPLETE - BILLING STOPPED" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host " All Vultr resources (server, firewall, startup script) and"
 Write-Host " local ephemeral WireGuard keys have been deleted."

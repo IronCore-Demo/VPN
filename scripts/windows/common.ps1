@@ -3,6 +3,13 @@
 
 Set-StrictMode -Version Latest
 
+# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 (PS 7+ uses OS defaults)
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch { }
+}
+
 $script:VpnTunnelName   = "vultr-vpn"
 $script:VpnServiceName  = "WireGuardTunnel`$$($script:VpnTunnelName)"
 $script:RepoRoot        = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -103,8 +110,11 @@ function Invoke-VultrApi {
         return Invoke-RestMethod -Uri $uri -Headers $headers -Method Get -TimeoutSec $TimeoutSec -ErrorAction Stop
     } catch {
         $statusCode = $null
-        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
+        if ($_.Exception -and $_.Exception.PSObject.Properties["Response"] -and $_.Exception.Response) {
+            $resp = $_.Exception.Response
+            if ($resp.PSObject.Properties["StatusCode"] -and $null -ne $resp.StatusCode) {
+                $statusCode = [int]$resp.StatusCode
+            }
         }
         if ($statusCode -eq 401 -or $statusCode -eq 403) {
             throw "Vultr API authentication failed (HTTP $statusCode) for $Path. Verify VULTR_API_KEY and ensure your current public IP is whitelisted in Vultr Account -> API -> Access Control."
@@ -116,7 +126,7 @@ function Invoke-VultrApi {
 function Get-VpnState {
     if (Test-Path $script:StateFile) {
         try {
-            return (Get-Content -Path $script:StateFile -Raw | ConvertFrom-Json)
+            return (Get-Content -Path $script:StateFile -Raw -Encoding UTF8 | ConvertFrom-Json)
         } catch {
             Write-Warning "Could not parse $script:StateFile`: $($_.Exception.Message)"
         }
@@ -132,9 +142,15 @@ function Get-ExpectedServerIp {
     if (Test-Path $script:TfStateFile) {
         $tf = Get-Command terraform -ErrorAction SilentlyContinue
         if ($tf) {
-            $out = & terraform "-chdir=$($script:TerraformDir)" output -raw server_ip 2>$null
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($out)) {
-                return $out.Trim()
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $out = & terraform "-chdir=$($script:TerraformDir)" output -raw server_ip 2>$null
+                if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($out)) {
+                    return ([string]$out).Trim()
+                }
+            } finally {
+                $ErrorActionPreference = $prevEap
             }
         }
     }
@@ -183,7 +199,7 @@ function Get-PublicIpInfo {
                 city    = if ($res.PSObject.Properties["city"] -and $res.city) { [string]$res.city } else { "Unknown" }
                 region  = if ($res.PSObject.Properties["region"] -and $res.region) { [string]$res.region } else { "Unknown" }
                 country = if ($res.PSObject.Properties["country"] -and $res.country) { [string]$res.country } else { "Unknown" }
-                org     = if ($res.PSObject.Properties["connection"] -and $res.connection.isp) { [string]$res.connection.isp } else { "Unknown" }
+                org     = if ($res.PSObject.Properties["connection"] -and $res.connection -and $res.connection.PSObject.Properties["isp"] -and $res.connection.isp) { [string]$res.connection.isp } else { "Unknown" }
                 service = "ipwho.is"
             }
         }
@@ -206,7 +222,7 @@ function Get-VpnConnectionStatus {
     # Check 1: WireGuard Windows service
     $svc = Get-Service -Name $script:VpnServiceName -ErrorAction SilentlyContinue
     if ($svc) {
-        if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+        if ([string]$svc.Status -ne "Stopped") {
             $reasons.Add("WireGuard service '$($script:VpnServiceName)' is $($svc.Status)")
         }
     }
@@ -242,7 +258,7 @@ function Test-TerraformHasResources {
         return $false
     }
     try {
-        $raw = Get-Content -Path $script:TfStateFile -Raw | ConvertFrom-Json
+        $raw = Get-Content -Path $script:TfStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($raw -and $raw.PSObject.Properties["resources"] -and $raw.resources -and @($raw.resources).Count -gt 0) {
             return $true
         }

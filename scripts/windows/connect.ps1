@@ -45,7 +45,7 @@ if (-not $expectedIp) {
 
 # Check if already connected
 $svc = Get-Service -Name $script:VpnServiceName -ErrorAction SilentlyContinue
-if ($svc -and $svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
+if ($svc -and ([string]$svc.Status -eq "Running")) {
     Write-Host "VPN tunnel '$($script:VpnTunnelName)' is already connected." -ForegroundColor Yellow
     Write-Host "Verifying current public IP and location..." -ForegroundColor Cyan
     $currentInfo = Get-PublicIpInfo -TimeoutSec 10
@@ -90,7 +90,7 @@ $svcReady = $false
 for ($i = 0; $i -lt 15; $i++) {
     Start-Sleep -Seconds 1
     $svc = Get-Service -Name $script:VpnServiceName -ErrorAction SilentlyContinue
-    if ($svc -and $svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
+    if ($svc -and ([string]$svc.Status -eq "Running")) {
         $svcReady = $true
         break
     }
